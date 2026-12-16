@@ -794,6 +794,7 @@ const PKEY = 'fw_papers_v1';
 let PAPERS = null;
 try { PAPERS = JSON.parse(localStorage.getItem(PKEY)) || null; } catch(e){ PAPERS = null; }
 let PV = {tab:0, show:false};
+let EX = null; // 模考状态：{tab, scored, singlePick:[], fillVals:[[]]}
 const PNAME = ['试卷一','试卷二','试卷三'];
 
 function shuffleArr(a){
@@ -823,7 +824,7 @@ function regenPapers(){
   if (PAPERS && !confirm('重新组卷会替换当前三套卷（楼梯计算题仍固定），确定？')) return;
   genPapers(); PV.show = false; render();
 }
-function setPaperTab(i){ PV.tab = i; render(); window.scrollTo(0,0); }
+function setPaperTab(i){ PV.tab = i; if (EX && EX.tab!==i) EX=null; render(); window.scrollTo(0,0); }
 function togglePaperAns(){ PV.show = !PV.show; render(); }
 function drillPaper(){
   const idx = PAPERS.sets[PV.tab].single.slice();
@@ -854,6 +855,7 @@ function renderPapers(){
     return;
   }
   const set = PAPERS.sets[PV.tab];
+  if (EX) return renderExam();
   const sc = set.calc.map(n=>D.cards.find(c=>c.t==='calc'&&c.n===n));
   const total = 20 + 10 + sc.reduce((s,c)=>s + (c.n===1?15:10), 0);
   const d = new Date(PAPERS.ts);
@@ -897,6 +899,9 @@ function renderPapers(){
       <span>组卷时间 ${stamp} · 楼梯计算题三卷必考</span>
     </div>
     <div class="row" style="margin-bottom:4px">
+      <button class="btn" onclick="startExam()">开始模考 · 答题算分</button>
+    </div>
+    <div class="row" style="margin-bottom:4px">
       <button class="btn ghost" onclick="togglePaperAns()">${PV.show?'隐藏全部答案':'显示全部答案'}</button>
       <button class="btn gray" onclick="drillPaper()">刷本卷单选</button>
     </div>
@@ -908,6 +913,132 @@ function renderPapers(){
     ${calcHTML}
     <button class="btn gray" style="margin-top:14px" onclick="regenPapers()">重新组卷</button>
     <p class="hint" style="text-align:center;margin-top:10px">“跨卷重复”= 该题同时出现在另一套卷中；单选全库共 5 题重复，填空因题库只有 ${D.cards.filter(c=>c.t==='fill').length} 题、有 ${Math.max(0,30-D.cards.filter(c=>c.t==='fill').length)} 题重复。</p>
+  </div>`;
+}
+
+/* ---------- 模考答题与自动判分 ---------- */
+function startExam(){
+  const set = PAPERS.sets[PV.tab];
+  EX = {
+    tab: PV.tab,
+    scored: false,
+    singlePick: set.single.map(()=>null),
+    fillVals: set.fill.map(n=>{
+      const c = D.cards.find(x=>x.t==='fill'&&x.n===n);
+      return fillParts(c).ans.map(()=>'');
+    })
+  };
+  render(); window.scrollTo(0,0);
+}
+function examPick(k,L){ if (!EX || EX.scored) return; EX.singlePick[k]=L; render(); }
+function examFillVal(k,b,v){ if (!EX || EX.scored) return; EX.fillVals[k][b]=v; }
+function exitExam(){ EX=null; render(); window.scrollTo(0,0); }
+function resetExam(){ startExam(); }
+function examScore(){
+  const set = PAPERS.sets[EX.tab];
+  let sr=0, fr=0;
+  set.single.forEach((idx,k)=>{ if (EX.singlePick[k]===D.single[idx].a) sr++; });
+  set.fill.forEach((n,k)=>{
+    const c = D.cards.find(x=>x.t==='fill'&&x.n===n);
+    const parts = fillParts(c), vals = EX.fillVals[k];
+    const res = parts.ans.map((a,b)=> norm(vals[b])!=='' && norm(vals[b])===norm(a));
+    if (res.every(Boolean)) fr++;
+  });
+  return {sr, fr, sScore:sr*2, fScore:fr, total:sr*2+fr};
+}
+function submitExam(){ EX.scored = true; render(); window.scrollTo(0,0); }
+
+function renderExam(){
+  const set = PAPERS.sets[EX.tab];
+  const sc = set.calc.map(n=>D.cards.find(c=>c.t==='calc'&&c.n===n));
+  const scored = EX.scored;
+  const res = scored ? examScore() : null;
+
+  const singleHTML = set.single.map((idx,k)=>{
+    const q = D.single[idx]; const picked = EX.singlePick[k]; const right = q.a;
+    let fb = '';
+    if (scored){
+      const ok = picked===right;
+      fb = `<div class="fres ${ok?'ok':'no'}">${ok?'✓ 答对（2 分）':'✗ 你选 '+(picked||'未答')+'，正确答案 '+right+'．'+esc(q.o[LETTER.indexOf(right)])+'（0 分）'}</div>`;
+    }
+    const opts = q.o.map((o,j)=>{
+      const L = LETTER[j];
+      let cls = 'opt';
+      if (!scored){ if (picked===L) cls+=' pick'; }
+      else { if (L===right) cls+=' right'; else if (L===picked) cls+=' wrong'; }
+      const act = scored ? '' : `onclick="examPick(${k},'${L}')"`;
+      return `<button class="${cls}" ${act}><span class="k">${L}</span><span>${esc(o)}</span></button>`;
+    }).join('');
+    return `<div class="mcard">
+      <p class="papq">${k+1}．${esc(q.q)}</p>
+      <div style="display:flex;flex-direction:column;gap:8px">${opts}</div>
+      ${fb}
+    </div>`;
+  }).join('');
+
+  const fillHTML = set.fill.map((n,k)=>{
+    const c = D.cards.find(x=>x.t==='fill'&&x.n===n);
+    const parts = fillParts(c), vals = EX.fillVals[k];
+    let body;
+    if (!scored){
+      body = parts.ans.map((a,b)=>`
+        <div class="frow"><span class="fk">${CIRCLED[b]}</span>
+        <input class="finput" value="${esc(vals[b])}" oninput="examFillVal(${k},${b},this.value)" placeholder="填空第 ${b+1} 空"></div>`).join('');
+    } else {
+      const r = parts.ans.map((a,b)=> norm(vals[b])!=='' && norm(vals[b])===norm(a));
+      const allRight = r.every(Boolean);
+      body = parts.ans.map((a,b)=>{
+        const mine = vals[b] && vals[b].trim() ? esc(vals[b]) : '（没填）';
+        return `<div class="fres ${r[b]?'ok':'no'}">${CIRCLED[b]} ${r[b]?'✓':'✗'} 你填：${mine}${r[b]?'':'<br>正确答案：<b>'+esc(a)+'</b>'}</div>`;
+      }).join('');
+      body += `<div class="verdict ${allRight?'ok':'no'}">${allRight?'✓ 整题全对（1 分）':'✗ 整题算错（0 分）'}</div>`;
+    }
+    return `<div class="mcard"><p class="papq">${k+1}．${esc(c.q)}</p>${body}</div>`;
+  }).join('');
+
+  const calcHTML = sc.map((c,k)=>`
+    <div class="mcard">
+      <span class="mtag">${k===0?'必考 · 三卷同题':'随机抽题'} · ${c.n===1?15:10} 分 · 自评题</span>
+      <p class="papq">${k+1}．${esc(c.q)}</p>
+      ${c.img && D.imgs[c.img] ? `<img class="fig" src="${D.imgs[c.img]}" alt="配图">` : ''}
+      <details><summary>查看参考答案与给分点（自评，不计入自动算分）</summary>
+      <div class="pans"><div class="ans">${esc(c.a)}</div></div></details>
+    </div>`).join('');
+
+  let banner = '';
+  if (scored){
+    banner = `<div class="card" style="text-align:center;margin-bottom:14px">
+      <div class="verdict ${res.total>=18?'ok':'no'}" style="display:inline-block">客观题得分 ${res.total} / 30 分</div>
+      <p class="hint" style="margin-top:8px">单选 ${res.sr}/10 题（${res.sScore} 分）· 填空 ${res.fr}/10 题（${res.fScore} 分）；计算作图题为自评题，按参考答案自行核对，未计入自动算分。</p>
+    </div>`;
+  }
+
+  $('root').innerHTML = `
+  <div class="wrap">
+    <div class="chips" style="margin-bottom:12px">
+      ${PNAME.map((p,i)=>`<button class="chip ${EX.tab===i?'on':''}" onclick="setPaperTab(${i})">${p}</button>`).join('')}
+    </div>
+    <div class="card paper-head">
+      <b>房屋建筑学 · ${PNAME[EX.tab]} · 模考${scored?'（已交卷）':'（答题中）'}</b>
+      <span>单选 10×2 分 ＋ 填空 10×1 分 ＝ 客观题 30 分；计算作图题自评</span>
+    </div>
+    ${banner}
+    <div class="sec-h"><span>一、单项选择题</span><em>每题 2 分，共 20 分</em></div>
+    ${singleHTML}
+    <div class="sec-h"><span>二、填空题</span><em>每题 1 分，共 10 分 · 逐字一致才算对</em></div>
+    ${fillHTML}
+    <div class="sec-h"><span>三、计算与作图题</span><em>自评，不计分</em></div>
+    ${calcHTML}
+    ${scored
+      ? `<div class="row" style="margin-top:14px">
+          <button class="btn ghost" onclick="resetExam()">重做本卷</button>
+          <button class="btn gray" onclick="exitExam()">返回试卷预览</button>
+        </div>`
+      : `<div class="row" style="margin-top:14px">
+          <button class="btn" onclick="submitExam()">交卷算分</button>
+          <button class="btn gray" onclick="exitExam()">退出模考</button>
+        </div>`}
+    <p class="hint" style="text-align:center;margin-top:10px">判分口径：单选选对得分；填空除空格忽略外必须与参考答案逐字一致，一空错整题算错；大题主观表述不给自动分，对照给分点自己估。</p>
   </div>`;
 }
 
