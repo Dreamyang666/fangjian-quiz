@@ -607,7 +607,7 @@ function startFocus(){
   const scope = D.cards.filter(c => RC.type === 'all' || c.t === RC.type);
   const shown = orderArr(scope.filter(c => RC.filter === 'all' || (RC.filter === 'unlearned' ? !isLearned(keyOf(c)) : isLearned(keyOf(c)))));
   if (!shown.length){ alert('当前筛选下没有题目，换个范围再进'); return; }
-  FB = {queue: shown.map(c=>keyOf(c)), total: shown.length, done:0, again:0};
+  FB = {queue: shown.map(c=>keyOf(c)), total: shown.length, done:0, again:0, history:[], passed:new Set()};
   FB.queue.forEach(k=>{ MEM[k] = {mode:'hidden', n:0, rev:{}, kj:false}; });
   nextTip(); renderFocus(); window.scrollTo(0,0);
 }
@@ -639,20 +639,31 @@ function renderFocus(){
       <button class="btn" onclick="focusGrade(1)">✓ 背出来了</button>
       <button class="btn ghost" onclick="focusGrade(0)">✗ 回炉再背</button>
     </div>
-    <div class="row" style="margin-top:10px"><button class="btn gray" onclick="focusQuit()">退出专注模式</button></div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn gray" onclick="goPrev()">← 上一题</button>
+      <button class="btn gray" onclick="focusQuit()">退出专注模式</button>
+    </div>
     <p class="hint" style="text-align:center;margin-top:8px">先硬想 → 再提示 → 最后才看全文；“背出来了”自动标记已背，回炉的题会绕回来再考你</p>
   </div>`;
 }
 function focusGrade(ok){
   const k = FB.queue.shift();
+  FB.history.push(k);
   if (ok){
-    FB.done++;
+    if (!FB.passed.has(k)){ FB.done++; FB.passed.add(k); }
     if (!isLearned(k)){ ST.learned.push(k); save(); }
   } else {
     FB.queue.push(k); FB.again++;
   }
   MEM[k] = {mode:'hidden', n:0, rev:{}, kj:false};
   if (FB.queue.length && FB.again && FB.again % 3 === 0) nextTip();
+  renderFocus(); window.scrollTo(0,0);
+}
+function goPrev(){
+  if (!FB || !FB.history.length){ alert('已经是第一题了'); return; }
+  const prev = FB.history.pop();
+  FB.queue.unshift(prev);
+  MEM[prev] = {mode:'hidden', n:0, rev:{}, kj:false};
   renderFocus(); window.scrollTo(0,0);
 }
 function focusQuit(){
